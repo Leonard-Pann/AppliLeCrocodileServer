@@ -4,6 +4,10 @@
 **/bin
 **/obj
 publish
+artifacts/
+LeCrocodile.Reviews.Api/Assets/Images(originales)/
+LeCrocodile.Reviews.Api/Assets/Images/Cocktails/*
+!LeCrocodile.Reviews.Api/Assets/Images/Cocktails/*.[jJ][xX][lL]
 **/appsettings.Local.json
 **/*.pfx
 **/*.p12
