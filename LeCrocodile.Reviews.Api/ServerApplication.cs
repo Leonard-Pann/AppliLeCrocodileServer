@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 using LeCrocodile.Reviews.Contracts;
 using Microsoft.AspNetCore.Diagnostics;
@@ -25,7 +26,9 @@ public static class ServerApplication
         builder.Services.AddProblemDetails();
         builder.Services.AddSingleton(TimeProvider.System);
         string catalogPath = Path.Combine(builder.Environment.ContentRootPath, "Data/cocktail-ids.json");
-        builder.Services.AddSingleton(new CocktailCatalog(catalogPath));
+        CocktailCatalog catalog = new CocktailCatalog(catalogPath);
+        builder.Services.AddSingleton(catalog);
+        builder.Services.AddSingleton(new CocktailPhotoCatalog(Path.Combine(builder.Environment.ContentRootPath, "Assets"), catalog));
         string databasePath = builder.Configuration["Database:Path"] ?? "data/reviews.db";
         builder.Services.AddSingleton(new ReviewRepository(Path.GetFullPath(databasePath, builder.Environment.ContentRootPath)));
         builder.Services.AddRateLimiter(options =>
@@ -91,9 +94,50 @@ public static class ServerApplication
             Results.Ok(repository.GetAlcoholSummaries(cancellationToken)));
         api.MapGet("/review-summaries", (ReviewRepository repository, CancellationToken cancellationToken) =>
             Results.Ok(repository.GetSummaries(cancellationToken)));
+        api.MapGet("/{cocktailId}/photo", GetPhoto);
         api.MapGet("/{cocktailId}/reviews", GetReviews);
         api.MapPut("/{cocktailId}/reviews", SaveReview);
         return application;
+    }
+
+    private static IResult GetPhoto(
+        string cocktailId,
+        Guid userId,
+        bool? jpegOnly,
+        CocktailCatalog catalog,
+        CocktailPhotoCatalog photos,
+        HttpContext context,
+        ILogger<CocktailPhotoCatalog> logger)
+    {
+        bool known = catalog.Contains(cocktailId);
+        // The raw installation UUID can also update reviews. Keep only a stable fingerprint in the logs.
+        string userHash = Convert.ToHexString(SHA256.HashData(userId.ToByteArray()));
+        context.Response.OnCompleted(() =>
+        {
+            logger.LogInformation("Cocktail photo {CocktailId} requested by {UserIdHash} returned {StatusCode}",
+                known ? cocktailId : "unknown", userHash, context.Response.StatusCode);
+            return Task.CompletedTask;
+        });
+
+        if (!known)
+        {
+            return Results.Problem(statusCode: 404, title: "Unknown cocktail ID.");
+        }
+
+        FileStream? photo = photos.Open(cocktailId, jpegOnly == true);
+        if (photo is null)
+        {
+            return Results.NoContent();
+        }
+
+        string mediaType = photo.Name.EndsWith(".jxl", StringComparison.OrdinalIgnoreCase) ? "image/jxl" : "image/jpeg";
+        context.Response.GetTypedHeaders().CacheControl = new Microsoft.Net.Http.Headers.CacheControlHeaderValue
+        {
+            Private = true,
+            MaxAge = CocktailPhotoPolicy.CacheDuration,
+            MustRevalidate = true
+        };
+        return Results.Stream(photo, mediaType);
     }
 
     private static IResult GetReviews(

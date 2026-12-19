@@ -20,6 +20,20 @@ restarts the container after failures or host reboot once Docker is running. It 
 The API uses the proxy's TCP address for rate limiting; all clients sharing that address share five requests per second.
 Forwarding headers are not trusted. Configure trusted proxy addresses before using client IP headers.
 
+## Publish photo changes
+
+Keep the manifest and photo directory under `LeCrocodile.Reviews.Api/Assets/` in the build context.
+After copying them to the host, rebuild the service and verify the photo route before distributing the mobile app.
+The following example uses a synthetic installation ID and checks the response headers without saving the image.
+
+```sh
+docker compose up -d --build reviews
+curl -fsS -D - -o /dev/null 'http://127.0.0.1:7443/api/v1/cocktails/ALASKA/photo?userId=82011dfd-6d3c-4215-92a1-2647f3b9f4ad'
+```
+
+Check that the public HTTPS proxy also returns HTTP 200 and `image/jpeg` or `image/jxl`.
+Keep the original image files and manifest with your project backups. The SQLite backup only contains reviews.
+
 ## Existing reviews and backups
 
 A fresh deployment creates an empty database. To preserve existing reviews, stop writes to the old server and take a

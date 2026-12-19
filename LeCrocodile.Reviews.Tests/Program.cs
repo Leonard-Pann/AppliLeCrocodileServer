@@ -31,6 +31,7 @@ internal static class Program
             VerifyAlcoholVotes(Path.Combine(directory, "alcohol.db"));
             await VerifyRepositoryAsync(Path.Combine(directory, "repository.db"));
             await VerifyHttpApiAsync(Path.Combine(directory, "api.db"));
+            await VerifyPhotosAsync(directory);
         }
         finally
         {
@@ -379,9 +380,75 @@ internal static class Program
         await restarted.StopAsync();
     }
 
-    private static WebApplication CreateServer(string databasePath)
+    private static async Task VerifyPhotosAsync(string directory)
     {
-        return ServerApplication.Build(["--contentRoot", AppContext.BaseDirectory], builder =>
+        string idPath = Path.Combine(directory, "Data", "cocktail-ids.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(idPath)!);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Data", "cocktail-ids.json"), idPath);
+        string assets = Path.Combine(directory, "Assets");
+        string photos = Path.Combine(assets, "Images", "Cocktails");
+        Directory.CreateDirectory(photos);
+        string manifest = Path.Combine(assets, "assets.json");
+        await File.WriteAllTextAsync(manifest, """{"ABBAYE":"../private.jpg"}""");
+        bool rejected = false;
+        try
+        {
+            _ = new CocktailPhotoCatalog(assets, new CocktailCatalog(idPath));
+        }
+        catch (InvalidDataException)
+        {
+            rejected = true;
+        }
+
+        Check(rejected, "Only filenames inside the cocktail photo directory are allowed.");
+        await File.WriteAllTextAsync(manifest, """{"ABBAYE":"future.jpg","P'TITE_SIRENE":"sample.jpg"}""");
+        byte[] jpeg = [255, 216, 255, 217];
+        byte[] jpegXl = [255, 10, 0, 1, 2];
+        await File.WriteAllBytesAsync(Path.Combine(photos, "sample.jpeg"), jpeg);
+        await File.WriteAllBytesAsync(Path.Combine(photos, "Sample.JXL"), jpegXl);
+        await File.WriteAllBytesAsync(Path.Combine(photos, "acapulco.jpg"), jpeg);
+
+        await using WebApplication server = CreateServer(Path.Combine(directory, "photos.db"), directory);
+        await server.StartAsync();
+        string address = server.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        using HttpClient client = new HttpClient { BaseAddress = new Uri(address) };
+        string user = $"userId={Guid.NewGuid():D}";
+        string path = $"/api/v1/cocktails/P%27TITE_SIRENE/photo?{user}";
+        await ExpectAsync(client, HttpStatusCode.BadRequest, HttpMethod.Get, "/api/v1/cocktails/ABBAYE/photo");
+        await ExpectAsync(client, HttpStatusCode.BadRequest, HttpMethod.Get, "/api/v1/cocktails/ABBAYE/photo?userId=invalid");
+        await ExpectAsync(client, HttpStatusCode.NotFound, HttpMethod.Get, $"/api/v1/cocktails/UNKNOWN/photo?{user}");
+        using (HttpResponseMessage missing = await SendAsync(client,
+            () => new HttpRequestMessage(HttpMethod.Get, $"/api/v1/cocktails/ABBAYE/photo?{user}")))
+        {
+            Check(missing.StatusCode == HttpStatusCode.NoContent && missing.Headers.CacheControl?.NoStore == true,
+                "Missing photos are not cached so that new uploads appear immediately.");
+        }
+        await ExpectAsync(client, HttpStatusCode.NoContent, HttpMethod.Get, $"/api/v1/cocktails/ACAPULCO/photo?{user}");
+        using (HttpResponseMessage response = await SendAsync(client, () => new HttpRequestMessage(HttpMethod.Get, path)))
+        {
+            Check(response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentType?.MediaType == "image/jxl"
+                && (await response.Content.ReadAsByteArrayAsync()).SequenceEqual(jpegXl),
+                "The photo route prefers JPEG XL and preserves its bytes for IDs with apostrophes.");
+            Check(response.Headers.CacheControl is { Private: true, MustRevalidate: true, NoStore: false } policy
+                && policy.MaxAge == TimeSpan.FromDays(7), "Only private caches may retain a photo for one week.");
+        }
+
+        using (HttpResponseMessage original = await SendAsync(client,
+            () => new HttpRequestMessage(HttpMethod.Get, path + "&jpegOnly=true")))
+        {
+            Check(original.Content.Headers.ContentType?.MediaType == "image/jpeg"
+                && (await original.Content.ReadAsByteArrayAsync()).SequenceEqual(jpeg), "JPEG fallback streams the original.");
+            Check(original.Headers.CacheControl?.MaxAge == TimeSpan.FromDays(7), "The JPEG fallback uses the same cache lifetime.");
+        }
+
+        await File.WriteAllBytesAsync(Path.Combine(photos, "future.jpg"), jpeg);
+        await ExpectAsync(client, HttpStatusCode.OK, HttpMethod.Get, $"/api/v1/cocktails/ABBAYE/photo?{user}");
+        await server.StopAsync();
+    }
+
+    private static WebApplication CreateServer(string databasePath, string? contentRoot = null)
+    {
+        return ServerApplication.Build(["--contentRoot", contentRoot ?? AppContext.BaseDirectory], builder =>
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {

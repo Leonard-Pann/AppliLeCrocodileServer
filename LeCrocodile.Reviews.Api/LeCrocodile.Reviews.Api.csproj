@@ -6,5 +6,7 @@
         <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
         <ProjectReference Include="../LeCrocodile.Reviews.Contracts/LeCrocodile.Reviews.Contracts.csproj" />
         <Content Update="Data/cocktail-ids.json" CopyToOutputDirectory="PreserveNewest" />
+        <Content Update="Assets/assets.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Assets/Images/Cocktails/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>

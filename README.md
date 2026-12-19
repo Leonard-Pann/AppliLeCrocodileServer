@@ -24,12 +24,30 @@ can reference them.
   The app checks `GET /api/v1/compatibility` at startup and on return after one hour, and displays an optional update prompt.
 - Five accepted requests per IP in **any rolling second**, with no waiting queue. All endpoints share the limit.
   Excess requests receive HTTP 429 and `Retry-After: 1`. Idle IP partitions are reclaimed by ASP.NET Core's limiter.
-- A 16 KiB request body limit, request header timeout, structured problem responses, no-store responses, with HTTPS handled by the hosting provider.
-- Installation IDs are never returned in public reviews or written to application logs. UUIDs identify installations;
-  they provide no authentication, account ownership, or protection against a script inventing new UUIDs.
+- A 16 KiB request body limit, request header timeout and structured problem responses. The hosting provider handles HTTPS.
+- Responses use `Cache-Control: no-store` except for successful photo downloads.
+- Photo request logs include the cocktail ID, HTTP status and a stable SHA-256 fingerprint of the installation UUID
+  (`UserIdHash`, computed over `Guid.ToByteArray()`). Keep query strings out of proxy logs. The original UUID also
+  identifies the installation that can update a review. It does not authenticate an account.
 
 There is no push subscription: the app reads current data when opening a cocktail, after sending a review, and on manual
 refresh. An already-open page does not update automatically when somebody else submits a review.
+
+## Cocktail photos
+
+Deploy this API before releasing the mobile app that loads photos on demand. The backend publishes
+`LeCrocodile.Reviews.Api/Assets/assets.json` and `LeCrocodile.Reviews.Api/Assets/Images/Cocktails/`.
+Keep backups outside the published project. No photo is stored in SQLite.
+
+Successful JPEG and JPEG XL responses use `Cache-Control: private, max-age=604800, must-revalidate`.
+The app reuses each downloaded photo for seven days, so a replacement may take up to a week to appear.
+Cache hits generate no photo request or server log. Missing photos and errors remain uncached.
+
+The JSON object maps each cocktail ID to a filename such as `"ALASKA": "alaska.jpg"`. Put a matching file in
+`Assets/Images/Cocktails/`. A matching `.jxl` takes precedence over `.jpg` and `.jpeg`. Use sRGB still images up to 16 MiB
+and consider exporting at 900 pixels wide for mobile screens. A missing photo is allowed. Only mapped filenames are served.
+The server reads the mapping and indexes filename casing at startup. Restart after changing the mapping or filename case.
+For Docker builds, rebuild and recreate the service after changing assets, as described in [DOCKER.md](DOCKER.md).
 
 ## Deployment and development
 
@@ -55,9 +73,12 @@ does not require one. The API is public; HTTPS protects transport but the UUID i
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | `/health` | Process availability after database initialization |
+| GET | `/api/v1/cocktails/{id}/photo?userId={uuid}` | JPEG XL or JPEG stream (200), pending photo (204), unknown ID (404) |
 | GET | `/api/v1/cocktails/review-summaries?userId={uuid}` | Array of global summaries for cocktails with reviews |
 | GET | `/api/v1/cocktails/{id}/reviews?userId={uuid}&limit=20&before={id}` | Page, total count, global average, next cursor |
 | PUT | `/api/v1/cocktails/{id}/reviews?userId={uuid}` | Persisted review, HTTP 200 for creation or replacement |
+
+Add `&jpegOnly=true` to a photo request to retrieve the JPEG fallback when JPEG XL decoding fails.
 
 The `before` cursor is optional and exclusive. `limit` defaults to 20 and must be between 1 and 100. Pass `nextBefore`
 from the previous response to retrieve older comments. A null cursor indicates the final page. New submissions do not
